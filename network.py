@@ -1,5 +1,25 @@
+import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+# --- NEW SMART FOCUS UPGRADE (SE Block) ---
+class SEBlock(nn.Module):
+    def __init__(self, channels, reduction=16):
+        super().__init__()
+        self.squeeze = nn.AdaptiveAvgPool2d(1)
+        self.excitation = nn.Sequential(
+            nn.Linear(channels, channels // reduction, bias=False),
+            nn.ReLU(inplace=True),
+            nn.Linear(channels // reduction, channels, bias=False),
+            nn.Sigmoid()
+        )
+
+    def forward(self, x):
+        b, c, _, _ = x.size()
+        y = self.squeeze(x).view(b, c)
+        y = self.excitation(y).view(b, c, 1, 1)
+        return x * y.expand_as(x)
+# ------------------------------------------
 
 class ResidualBlock(nn.Module):
     def __init__(self, channels):
@@ -8,20 +28,17 @@ class ResidualBlock(nn.Module):
         self.bn1 = nn.BatchNorm2d(channels)
         self.conv2 = nn.Conv2d(channels, channels, 3, padding=1)
         self.bn2 = nn.BatchNorm2d(channels)
+        self.se = SEBlock(channels) # <-- WE ADDED THE SMART FOCUS HERE
 
     def forward(self, x):
         residual = x
         out = F.relu(self.bn1(self.conv1(x)))
         out = self.bn2(self.conv2(out))
+        out = self.se(out)          # <-- WE ADDED THE SMART FOCUS HERE
         out += residual
         return F.relu(out)
 
 class GoRankResNet(nn.Module):
-    """
-    A ResNet-based model for ranking Go positions.
-    Input: (B, 500, 19, 19)
-    Output: (B, 20) - scores for 20 classes
-    """
     def __init__(self, in_channels=500, num_channels=256, num_blocks=20, num_classes=20):
         super().__init__()
         self.conv_in = nn.Conv2d(in_channels, num_channels, 3, padding=1)
@@ -37,22 +54,16 @@ class GoRankResNet(nn.Module):
         self.fc_2 = nn.Linear(2 * 19 * 19, num_classes)
 
     def forward(self, x):
-        out = F.relu(self.bn_in(self.conv_in(x))) # Initial block
-        out = self.layers(out) # Residual blocks
+        out = F.relu(self.bn_in(self.conv_in(x))) 
+        out = self.layers(out) 
         out = F.relu(self.bn_in2(self.conv_in2(out))) 
-        out = out.view(out.size(0), -1) # Flatten
+        out = out.view(out.size(0), -1) 
         out = F.relu(self.fc(out))
-        out = self.dropout(out)  # Apply dropout before final layer
+        out = self.dropout(out)  
         out = self.fc_2(out)
-
         return out
 
 class GoPlayerResNet(nn.Module):
-    """
-    A ResNet-based model to generate player embeddings.
-    Input: (B, 17, 19, 19)
-    Output: (B, 128) L2-normalized embedding
-    """
     def __init__(self, in_channels=17, num_channels=128, num_blocks=16, embed_dim=256):
         super().__init__()
         self.conv_in = nn.Conv2d(in_channels, num_channels, 3, padding=1)
@@ -71,10 +82,10 @@ class GoPlayerResNet(nn.Module):
         )
 
     def forward(self, x):
-        out = F.relu(self.bn_in(self.conv_in(x))) # Initial block
-        out = self.layers(out) # Residual blocks
-        out = self.avg_pool(out) # Pooling        
-        out = out.view(out.size(0), -1) # Flatten
-        out = self.mlp_head(out) # MLP Head
-        out = F.normalize(out, p=2, dim=1) # L2 Normalize the embedding (crucial for metric learning)
+        out = F.relu(self.bn_in(self.conv_in(x))) 
+        out = self.layers(out) 
+        out = self.avg_pool(out)        
+        out = out.view(out.size(0), -1) 
+        out = self.mlp_head(out) 
+        out = F.normalize(out, p=2, dim=1) 
         return out
